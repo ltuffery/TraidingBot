@@ -82,7 +82,7 @@ class TradingEngine:
         prices = self.market_data.get_prices_bulk(self.watchlist)
         
         for symbol, price in prices.items():
-            logger.debug(f"[PRICE] {symbol}: ${price:.2f}")
+            logger.info(f"[PRICE] {symbol}: ${price:.2f}")
         
         return prices
 

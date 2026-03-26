@@ -11,6 +11,7 @@ class MarketData:
             price = data.last_price
             
             if price and price > 0:
+                logger.info(f"[MARKET] {symbol} | Prix actuel: ${price:.2f}")
                 return round(float(price), 4)
             
             logger.warning(f"[MARKET] Prix invalide pour {symbol}: {price}")
