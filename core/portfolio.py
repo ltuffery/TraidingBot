@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Optional
 from utils.logger import logger
 
+BROKER_FEE = 1.0 # Trade Republic
 
 @dataclass
 class Position:
@@ -58,7 +59,9 @@ class VirtualPortfolio:
             logger.warning(f"[PORTFOLIO] Position déjà ouverte sur {symbol}")
             return None
 
-        if amount_to_invest > self.cash_balance:
+        total_cost = amount_to_invest + BROKER_FEE
+
+        if total_cost > self.cash_balance:
             logger.warning(
                 f"[PORTFOLIO] Fonds insuffisants pour {symbol}. "
                 f"Besoin: ${amount_to_invest:.2f} | Disponible: ${self.cash_balance:.2f}"
@@ -79,7 +82,7 @@ class VirtualPortfolio:
             take_profit=take_profit,
         )
 
-        self.cash_balance -= amount_to_invest
+        self.cash_balance -= total_cost
         self.positions[symbol] = position
 
         self._record_trade("BUY", symbol, quantity, current_price, amount_to_invest)
@@ -106,7 +109,7 @@ class VirtualPortfolio:
 
         position = self.positions[symbol]
         sell_amount = position.quantity * current_price
-        pnl = position.current_pnl(current_price)
+        pnl = position.current_pnl(current_price) - BROKER_FEE
         pnl_percent = position.current_pnl_percent(current_price)
 
         self.cash_balance += sell_amount
@@ -121,6 +124,7 @@ class VirtualPortfolio:
             "pnl_percent": pnl_percent,
             "reason": reason,
             "duration": datetime.now() - position.buy_time,
+            "fees": BROKER_FEE,
         }
 
         self._record_trade("SELL", symbol, position.quantity, current_price, sell_amount, pnl)
@@ -130,6 +134,7 @@ class VirtualPortfolio:
             f"Raison: {reason} | "
             f"Prix: ${current_price:.2f} | "
             f"PnL: ${pnl:+.2f} ({pnl_percent:+.2f}%) | "
+            f"Frais inclus: ${BROKER_FEE:.2f} | "
             f"Cash: ${self.cash_balance:.2f}"
         )
 
