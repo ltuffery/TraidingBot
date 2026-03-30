@@ -4,10 +4,10 @@ import os
 from datetime import datetime, timezone
 
 CONFIG = {
-    "symbols":   ["AAPL", "MSFT", "GOOGL", "TSLA", "AMZN"],
+    "symbols":   ["AAPL", "MSFT", "GOOGL", "TSLA", "AMZN", "AXTI", "V"],
     "period":    "6mo",   # 7d / 1mo / 3mo / 6mo / 1y / 2y
     "interval":  "1h",    # 1m / 5m / 15m / 30m / 1h / 1d
-    "cash":      1000,   # Capital de depart
+    "cash":      100,   # Capital de depart
     "stake_pct": 0.10,    # % du capital par trade (10%)
     "report_path": "backtest_report.json"
 }
@@ -28,81 +28,126 @@ def should_sell(df, i, buy_price):
     close = df["Close"].iloc[i]
     
     take_profit = buy_price * 1.03   # +3%
-    stop_loss   = buy_price * 0.98   # -2%
+    stop_loss   = buy_price * 0.95   # -5%
     
     return close >= take_profit or close <= stop_loss
 
 
-def run_backtest_symbol(symbol, df, cash, stake_pct):
+def run_backtest_multi_symbol(symbols_data, cash, stake_pct):
     portfolio_cash    = cash
-    position          = None   # {"shares": x, "buy_price": y, "buy_time": z}
-    trades            = []
+    positions         = {s: None for s in symbols_data}  # {"AAPL": df, "MSFT": None, ...}
+    trades            = {s: [] for s in symbols_data}
     equity_curve      = []
 
-    for i in range(len(df)):
-        row        = df.iloc[i]
-        close      = float(row["Close"])
-        timestamp  = str(df.index[i])
+    max_len = max(len(df) for df in symbols_data.values())
+    symbols_list = list(symbols_data.keys())
 
-        equity = portfolio_cash
+    for i in range(max_len):
+        timestamp = None
+        capital_in_positions = 0
+        
+        for symbol in symbols_list:
+            df = symbols_data[symbol]
+            if i >= len(df):
+                continue
+                
+            row   = df.iloc[i]
+            close = float(row["Close"])
+            if timestamp is None:
+                timestamp = str(df.index[i])
+            
+            position = positions[symbol]
+            if position:
+                capital_in_positions += position["shares"] * close
+
+        equity = portfolio_cash + capital_in_positions
+        if timestamp:
+            equity_curve.append({"time": timestamp, "equity": round(equity, 2)})
+
+        for symbol in symbols_list:
+            df = symbols_data[symbol]
+            if i >= len(df):
+                continue
+                
+            row   = df.iloc[i]
+            close = float(row["Close"])
+            timestamp = str(df.index[i])
+            position = positions[symbol]
+
+            if position is None:
+                if should_buy(df, i):
+                    amount  = (portfolio_cash / len(symbols_list)) * stake_pct
+                    shares  = amount / close
+                    portfolio_cash -= amount
+                    positions[symbol] = {
+                        "shares":    shares,
+                        "buy_price": close,
+                        "buy_time":  timestamp
+                    }
+
+            else:
+                if should_sell(df, i, position["buy_price"]):
+                    sell_value     = position["shares"] * close
+                    portfolio_cash += sell_value
+                    pnl            = sell_value - (position["shares"] * position["buy_price"])
+                    pnl_pct        = (close - position["buy_price"]) / position["buy_price"] * 100
+
+                    trades[symbol].append({
+                        "buy_time":  position["buy_time"],
+                        "sell_time": timestamp,
+                        "buy_price": round(position["buy_price"], 4),
+                        "sell_price": round(close, 4),
+                        "shares":    round(position["shares"], 6),
+                        "pnl":       round(pnl, 2),
+                        "pnl_pct":   round(pnl_pct, 2),
+                        "result":    "win" if pnl > 0 else "loss"
+                    })
+                    positions[symbol] = None
+
+    for symbol in symbols_list:
+        df = symbols_data[symbol]
+        position = positions[symbol]
         if position:
-            equity += position["shares"] * close
-        equity_curve.append({"time": timestamp, "equity": round(equity, 2)})
-
-        if position is None:
-            if should_buy(df, i):
-                amount  = portfolio_cash * stake_pct
-                shares  = amount / close
-                portfolio_cash -= amount
-                position = {
-                    "shares":    shares,
-                    "buy_price": close,
-                    "buy_time":  timestamp
-                }
-
-        else:
-            if should_sell(df, i, position["buy_price"]):
-                sell_value     = position["shares"] * close
-                portfolio_cash += sell_value
-                pnl            = sell_value - (position["shares"] * position["buy_price"])
-                pnl_pct        = (close - position["buy_price"]) / position["buy_price"] * 100
-
-                trades.append({
-                    "buy_time":  position["buy_time"],
-                    "sell_time": timestamp,
-                    "buy_price": round(position["buy_price"], 4),
-                    "sell_price": round(close, 4),
-                    "shares":    round(position["shares"], 6),
-                    "pnl":       round(pnl, 2),
-                    "pnl_pct":   round(pnl_pct, 2),
-                    "result":    "win" if pnl > 0 else "loss"
-                })
-                position = None
-
-    if position:
-        close      = float(df["Close"].iloc[-1])
-        sell_value = position["shares"] * close
-        portfolio_cash += sell_value
-        pnl        = sell_value - (position["shares"] * position["buy_price"])
-        pnl_pct    = (close - position["buy_price"]) / position["buy_price"] * 100
-        trades.append({
-            "buy_time":   position["buy_time"],
-            "sell_time":  "end_of_period",
-            "buy_price":  round(position["buy_price"], 4),
-            "sell_price": round(close, 4),
-            "shares":     round(position["shares"], 6),
-            "pnl":        round(pnl, 2),
-            "pnl_pct":    round(pnl_pct, 2),
-            "result":     "win" if pnl > 0 else "loss"
-        })
+            close      = float(df["Close"].iloc[-1])
+            sell_value = position["shares"] * close
+            portfolio_cash += sell_value
+            pnl        = sell_value - (position["shares"] * position["buy_price"])
+            pnl_pct    = (close - position["buy_price"]) / position["buy_price"] * 100
+            trades[symbol].append({
+                "buy_time":   position["buy_time"],
+                "sell_time":  "end_of_period",
+                "buy_price":  round(position["buy_price"], 4),
+                "sell_price": round(close, 4),
+                "shares":     round(position["shares"], 6),
+                "pnl":        round(pnl, 2),
+                "pnl_pct":    round(pnl_pct, 2),
+                "result":     "win" if pnl > 0 else "loss"
+            })
 
     final_equity  = portfolio_cash
-    total_return  = (final_equity - cash) / cash * 100
-    wins          = [t for t in trades if t["result"] == "win"]
-    losses        = [t for t in trades if t["result"] == "loss"]
-    win_rate      = len(wins) / len(trades) * 100 if trades else 0
-    avg_win       = sum(t["pnl_pct"] for t in wins)   / len(wins)   if wins   else 0
-    avg_loss      = sum(t["pnl_pct"] for t in losses) / len(losses) if losses else 0
+
+    final_equity  = portfolio_cash
+
+    results = {}
+    for symbol in symbols_list:
+        symbol_trades = trades[symbol]
+        total_return  = (final_equity - cash) / cash * 100
+        wins          = [t for t in symbol_trades if t["result"] == "win"]
+        losses        = [t for t in symbol_trades if t["result"] == "loss"]
+        win_rate      = len(wins) / len(symbol_trades) * 100 if symbol_trades else 0
+        avg_win       = sum(t["pnl_pct"] for t in wins)   / len(wins)   if wins   else 0
+        avg_loss      = sum(t["pnl_pct"] for t in losses) / len(losses) if losses else 0
+
+        results[symbol] = {
+            "symbol":         symbol,
+            "total_trades":   len(symbol_trades),
+            "wins":           len(wins),
+            "losses":         len(losses),
+            "win_rate":       round(win_rate, 2),
+            "avg_win_pct":    round(avg_win, 2),
+            "avg_loss_pct":   round(avg_loss, 2),
+            "trades":         symbol_trades
+        }
 
     peak     = cash
     max_dd   = 0
@@ -114,18 +159,11 @@ def run_backtest_symbol(symbol, df, cash, stake_pct):
             max_dd = dd
 
     return {
-        "symbol":         symbol,
         "initial_cash":   cash,
         "final_equity":   round(final_equity, 2),
-        "total_return":   round(total_return, 2),
-        "total_trades":   len(trades),
-        "wins":           len(wins),
-        "losses":         len(losses),
-        "win_rate":       round(win_rate, 2),
-        "avg_win_pct":    round(avg_win, 2),
-        "avg_loss_pct":   round(avg_loss, 2),
+        "total_return":   round((final_equity - cash) / cash * 100, 2),
         "max_drawdown":   round(max_dd, 2),
-        "trades":         trades,
+        "results_by_symbol": results,
         "equity_curve":   equity_curve
     }
 
@@ -134,9 +172,10 @@ def main():
     print(f"Backtest demarre — {CONFIG['period']} / {CONFIG['interval']}")
     print(f"   Symboles : {CONFIG['symbols']}\n")
 
-    results   = []
-    errors    = []
+    symbols_data = {}
+    errors       = []
 
+    # Charger les donnees pour TOUS les symboles
     for symbol in CONFIG["symbols"]:
         print(f"Telechargement {symbol}...", end=" ")
         try:
@@ -148,7 +187,7 @@ def main():
                 auto_adjust=True
             )
 
-            # Fix colonnes multi-index yfinance
+            # Fix col multi-index yfinance
             if isinstance(df.columns, pd.MultiIndex):
                 df.columns = df.columns.get_level_values(0)
 
@@ -158,40 +197,51 @@ def main():
                 continue
 
             print(f"{len(df)} bougies")
-
-            result = run_backtest_symbol(
-                symbol, df,
-                CONFIG["cash"],
-                CONFIG["stake_pct"]
-            )
-            results.append(result)
-
-            print(f"     → Return: {result['total_return']:+.2f}% | "
-                  f"Trades: {result['total_trades']} | "
-                  f"WinRate: {result['win_rate']:.1f}% | "
-                  f"MaxDD: {result['max_drawdown']:.1f}%")
+            symbols_data[symbol] = df
 
         except Exception as e:
             print(f"Erreur : {e}")
             errors.append({"symbol": symbol, "error": str(e)})
 
-    if results:
-        avg_return  = sum(r["total_return"] for r in results) / len(results)
-        avg_winrate = sum(r["win_rate"]     for r in results) / len(results)
-        avg_dd      = sum(r["max_drawdown"] for r in results) / len(results)
+    if not symbols_data:
+        print("Aucune donnee disponible")
+        return
+
+    print("\nExecution du backtest multi-symbole...\n")
+    
+    backtest_result = run_backtest_multi_symbol(
+        symbols_data,
+        CONFIG["cash"],
+        CONFIG["stake_pct"]
+    )
+
+    results_list = []
+    for symbol, symbol_result in backtest_result["results_by_symbol"].items():
+        results_list.append(symbol_result)
+        print(f"{symbol:6} | "
+              f"Trades: {symbol_result['total_trades']:3} | "
+              f"Win: {symbol_result['wins']:2} | "
+              f"Loss: {symbol_result['losses']:2} | "
+              f"WinRate: {symbol_result['win_rate']:6.1f}%")
+
+    if results_list:
+        avg_trades  = sum(r["total_trades"] for r in results_list) / len(results_list)
+        avg_winrate = sum(r["win_rate"]     for r in results_list) / len(results_list)
     else:
-        avg_return = avg_winrate = avg_dd = 0
+        avg_trades = avg_winrate = 0
 
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "config": CONFIG,
         "summary": {
-            "symbols_tested":  len(results),
-            "avg_return_pct":  round(avg_return,  2),
-            "avg_win_rate":    round(avg_winrate, 2),
-            "avg_drawdown":    round(avg_dd,      2),
+            "symbols_tested":      len(symbols_data),
+            "final_equity":        backtest_result["final_equity"],
+            "total_return_pct":    backtest_result["total_return"],
+            "avg_trades_per_symbol": round(avg_trades, 2),
+            "avg_win_rate":        round(avg_winrate, 2),
+            "max_drawdown":        backtest_result["max_drawdown"],
         },
-        "results": results,
+        "backtest": backtest_result,
         "errors":  errors
     }
 
@@ -199,9 +249,9 @@ def main():
         json.dump(report, f, indent=2)
 
     print(f"\nRapport sauvegarde : {CONFIG['report_path']}")
-    print(f"   Moyenne return : {avg_return:+.2f}% | "
-          f"WinRate : {avg_winrate:.1f}% | "
-          f"MaxDD : {avg_dd:.1f}%")
+    print(f"   Return total : {backtest_result['total_return']:+.2f}% | "
+          f"Equity finale : ${backtest_result['final_equity']:.2f} | "
+          f"MaxDD : {backtest_result['max_drawdown']:.1f}%")
 
 
 if __name__ == "__main__":
